@@ -151,3 +151,10 @@ bazel-*
 
 # ZCode agent working files
 .zcode/
+.zcode_commit_msg.txt
+
+# Playwright MCP 本地产物（日志/临时截图）
+.playwright-mcp/
+
+# 根目录临时截图——正式截图统一放 docs/screenshots
+/*.png
