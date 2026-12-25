@@ -5,10 +5,13 @@ import (
 	"testing"
 	"time"
 
+	kratosMD "github.com/go-kratos/kratos/v2/metadata"
 	"github.com/stretchr/testify/assert"
 	paginationV1 "github.com/tx7do/go-crud/api/gen/go/pagination/v1"
 
+	identityV1 "go-wind-ledger/api/gen/go/identity/service/v1"
 	ledgerV1 "go-wind-ledger/api/gen/go/ledger/service/v1"
+	"go-wind-ledger/pkg/metadata"
 )
 
 func TestValidateAndNormalizeFlow_RejectsDirectAdjust(t *testing.T) {
@@ -180,4 +183,22 @@ func TestNoteDayService_ValidationGuards(t *testing.T) {
 	assert.Error(t, err)
 	_, err = svc.Recall(ctx, &ledgerV1.RecallNoteDayRequest{Id: 0})
 	assert.Error(t, err)
+}
+
+func makeServerOperatorCtx(userID int64) context.Context {
+	encoded, _ := metadata.EncodeOperatorMetadata(metadata.NewUserOperator(userID, 1, 0, identityV1.DataScope_SELF))
+	return kratosMD.NewServerContext(context.Background(), kratosMD.New(map[string][]string{
+		"x-md-global-operator": {encoded},
+	}))
+}
+
+func TestCheckNoteDayOwnership(t *testing.T) {
+	ownerCtx := makeServerOperatorCtx(10)
+	otherCtx := makeServerOperatorCtx(20)
+	nd := &ledgerV1.NoteDay{UserId: i64Ptr(10)}
+
+	assert.NoError(t, checkNoteDayOwnership(ownerCtx, nd))
+	assert.Error(t, checkNoteDayOwnership(otherCtx, nd))
+	assert.NoError(t, checkNoteDayOwnership(context.Background(), nd))
+	assert.NoError(t, checkNoteDayOwnership(otherCtx, &ledgerV1.NoteDay{}))
 }

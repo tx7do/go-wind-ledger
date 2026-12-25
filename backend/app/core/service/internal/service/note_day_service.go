@@ -10,6 +10,7 @@ import (
 	"google.golang.org/protobuf/types/known/emptypb"
 
 	"go-wind-ledger/app/core/service/internal/data"
+	"go-wind-ledger/pkg/metadata"
 
 	ledgerV1 "go-wind-ledger/api/gen/go/ledger/service/v1"
 )
@@ -31,8 +32,27 @@ func (s *NoteDayService) List(ctx context.Context, req *paginationV1.PagingReque
 	return s.noteDayRepo.List(ctx, req)
 }
 
+func checkNoteDayOwnership(ctx context.Context, nd *ledgerV1.NoteDay) error {
+	if nd == nil || nd.GetUserId() == 0 {
+		return nil
+	}
+	if operator, err := metadata.FromServerContext(ctx); err == nil && operator.GetUserId() != 0 {
+		if nd.GetUserId() != operator.GetUserId() {
+			return ledgerV1.ErrorForbidden("cannot access another user's note day")
+		}
+	}
+	return nil
+}
+
 func (s *NoteDayService) Get(ctx context.Context, req *ledgerV1.GetNoteDayRequest) (*ledgerV1.NoteDay, error) {
-	return s.noteDayRepo.Get(ctx, req.GetId())
+	nd, err := s.noteDayRepo.Get(ctx, req.GetId())
+	if err != nil {
+		return nil, err
+	}
+	if err := checkNoteDayOwnership(ctx, nd); err != nil {
+		return nil, err
+	}
+	return nd, nil
 }
 
 func (s *NoteDayService) Create(ctx context.Context, req *ledgerV1.CreateNoteDayRequest) (*ledgerV1.NoteDay, error) {
@@ -41,6 +61,12 @@ func (s *NoteDayService) Create(ctx context.Context, req *ledgerV1.CreateNoteDay
 	}
 	// Calculate totalCount based on date range and interval
 	d := req.Data
+	if d.UserId == nil || *d.UserId == 0 {
+		if operator, err := metadata.FromServerContext(ctx); err == nil && operator.GetUserId() != 0 {
+			uid := operator.GetUserId()
+			d.UserId = &uid
+		}
+	}
 	zero := int32(0)
 	if d.RunCount == nil {
 		d.RunCount = &zero
@@ -85,10 +111,24 @@ func (s *NoteDayService) Update(ctx context.Context, req *ledgerV1.UpdateNoteDay
 	if req == nil || req.Data == nil {
 		return nil, ledgerV1.ErrorBadRequest("invalid request")
 	}
+	existing, err := s.noteDayRepo.Get(ctx, req.GetId())
+	if err != nil {
+		return nil, err
+	}
+	if err := checkNoteDayOwnership(ctx, existing); err != nil {
+		return nil, err
+	}
 	return s.noteDayRepo.Update(ctx, req.GetId(), req.Data, req.GetUpdateMask())
 }
 
 func (s *NoteDayService) Delete(ctx context.Context, req *ledgerV1.DeleteNoteDayRequest) (*emptypb.Empty, error) {
+	existing, err := s.noteDayRepo.Get(ctx, req.GetId())
+	if err != nil {
+		return nil, err
+	}
+	if err := checkNoteDayOwnership(ctx, existing); err != nil {
+		return nil, err
+	}
 	if err := s.noteDayRepo.Delete(ctx, req.GetId()); err != nil {
 		return nil, err
 	}
@@ -125,6 +165,9 @@ func (s *NoteDayService) Run(ctx context.Context, req *ledgerV1.RunNoteDayReques
 	if err != nil {
 		return nil, err
 	}
+	if err := checkNoteDayOwnership(ctx, nd); err != nil {
+		return nil, err
+	}
 	currentRunCount := nd.GetRunCount()
 	if nd.GetTotalCount() > 0 && currentRunCount >= nd.GetTotalCount() {
 		return nil, ledgerV1.ErrorBadRequest("note day has already completed all runs")
@@ -149,6 +192,9 @@ func (s *NoteDayService) Recall(ctx context.Context, req *ledgerV1.RecallNoteDay
 	}
 	nd, err := s.noteDayRepo.Get(ctx, req.GetId())
 	if err != nil {
+		return nil, err
+	}
+	if err := checkNoteDayOwnership(ctx, nd); err != nil {
 		return nil, err
 	}
 	currentRunCount := nd.GetRunCount()
