@@ -77,7 +77,22 @@ func (r *FlowFileRepo) Create(ctx context.Context, data *ledgerV1.FlowFile) (*le
 }
 
 func (r *FlowFileRepo) Delete(ctx context.Context, id int64) error {
-	return r.entClient.Client().FlowFile.DeleteOneID(id).Exec(ctx)
+	entity, err := r.entClient.Client().FlowFile.Query().Where(flowfile.IDEQ(id)).Only(ctx)
+	if err != nil {
+		if ent.IsNotFound(err) {
+			return ledgerV1.ErrorNotFound("flow file not found")
+		}
+		return ledgerV1.ErrorInternalServerError("query flow file failed")
+	}
+	if err := r.entClient.Client().FlowFile.DeleteOneID(id).Exec(ctx); err != nil {
+		return err
+	}
+	if entity.ObjectKey != nil && *entity.ObjectKey != "" && r.mc != nil && r.mc.GetClient() != nil {
+		if delErr := r.mc.DeleteFile(ctx, flowFileBucket, *entity.ObjectKey); delErr != nil {
+			r.log.Warnf("failed to delete object %s from storage: %v", *entity.ObjectKey, delErr)
+		}
+	}
+	return nil
 }
 
 func (r *FlowFileRepo) DeleteByFlow(ctx context.Context, flowID int64) error {

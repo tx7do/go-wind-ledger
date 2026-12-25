@@ -202,7 +202,7 @@ func (r *BookRepo) Toggle(ctx context.Context, id int64) (*ledgerV1.Book, error)
 		}
 		return nil, ledgerV1.ErrorInternalServerError("get book failed")
 	}
-	updated, err := r.entClient.Client().Book.UpdateOneID(id).SetEnable(!*entity.Enable).Save(ctx)
+	updated, err := r.entClient.Client().Book.UpdateOneID(id).SetEnable(!boolVal(entity.Enable)).Save(ctx)
 	if err != nil {
 		return nil, ledgerV1.ErrorInternalServerError("toggle book failed")
 	}

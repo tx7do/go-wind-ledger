@@ -17,6 +17,7 @@ import (
 	"go-wind-ledger/app/core/service/internal/data"
 	"go-wind-ledger/app/core/service/internal/data/ent/balanceflow"
 
+	identityV1 "go-wind-ledger/api/gen/go/identity/service/v1"
 	ledgerV1 "go-wind-ledger/api/gen/go/ledger/service/v1"
 )
 
@@ -456,10 +457,10 @@ func (s *BookService) ListAllBooks(ctx context.Context, req *emptypb.Empty) (*le
 		return nil, ledgerV1.ErrorInternalServerError("find membership failed")
 	}
 
-	// 2. 收集所有租户 ID
+	// 2. 收集所有 ACTIVE 状态的租户 ID
 	tenantIDs := make([]int64, 0, len(memberships))
 	for _, m := range memberships {
-		if m.GetTenantId() > 0 {
+		if m.GetTenantId() > 0 && m.GetStatus() == identityV1.Membership_ACTIVE {
 			tenantIDs = append(tenantIDs, m.GetTenantId())
 		}
 	}

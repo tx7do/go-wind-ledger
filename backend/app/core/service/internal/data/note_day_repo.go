@@ -139,3 +139,18 @@ func (r *NoteDayRepo) UpdateNextDate(ctx context.Context, id int64, nextDate int
 		SetNextDate(nextDate).SetRunCount(runCount).Save(ctx)
 	return err
 }
+
+// UpdateNextDateCAS atomically updates next_date and run_count only if the
+// current run_count matches expectedRunCount. Returns (updated, err).
+func (r *NoteDayRepo) UpdateNextDateCAS(ctx context.Context, id int64, expectedRunCount int32, nextDate int64, newRunCount int32) (bool, error) {
+	affected, err := r.entClient.Client().NoteDay.Update().
+		Where(noteday.IDEQ(id), noteday.RunCountEQ(expectedRunCount)).
+		SetNextDate(nextDate).
+		SetRunCount(newRunCount).
+		SetUpdatedAt(time.Now()).
+		Save(ctx)
+	if err != nil {
+		return false, err
+	}
+	return affected > 0, nil
+}

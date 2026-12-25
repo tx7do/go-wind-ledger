@@ -63,6 +63,9 @@ func (s *BudgetService) Create(ctx context.Context, req *ledgerV1.CreateBudgetRe
 	if req == nil || req.GetData() == nil {
 		return nil, ledgerV1.ErrorBadRequest("invalid request")
 	}
+	if err := validateBudget(req.GetData()); err != nil {
+		return nil, err
+	}
 	return s.budgetRepo.Create(ctx, req.GetData())
 }
 
@@ -71,7 +74,27 @@ func (s *BudgetService) Update(ctx context.Context, req *ledgerV1.UpdateBudgetRe
 	if req == nil || req.GetData() == nil {
 		return nil, ledgerV1.ErrorBadRequest("invalid request")
 	}
+	if req.GetData().Amount != nil {
+		if _, err := parsePositiveFinite(req.GetData().GetAmount()); err != nil {
+			return nil, ledgerV1.ErrorBadRequest("budget amount must be a positive number")
+		}
+	}
+	if req.GetData().GetStartDate() != 0 && req.GetData().GetEndDate() != 0 && req.GetData().GetEndDate() < req.GetData().GetStartDate() {
+		return nil, ledgerV1.ErrorBadRequest("end date must be on or after start date")
+	}
 	return s.budgetRepo.Update(ctx, req.GetId(), req.GetData(), req.GetUpdateMask())
+}
+
+func validateBudget(b *ledgerV1.Budget) error {
+	if b.Amount != nil && *b.Amount != "" {
+		if _, err := parsePositiveFinite(*b.Amount); err != nil {
+			return ledgerV1.ErrorBadRequest("budget amount must be a positive number")
+		}
+	}
+	if b.GetStartDate() != 0 && b.GetEndDate() != 0 && b.GetEndDate() < b.GetStartDate() {
+		return ledgerV1.ErrorBadRequest("end date must be on or after start date")
+	}
+	return nil
 }
 
 // Delete 删除预算

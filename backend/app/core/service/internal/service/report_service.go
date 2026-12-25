@@ -215,7 +215,7 @@ func (s *ReportService) Balance(ctx context.Context, req *ledgerV1.BalanceReport
 	var totalAssets, totalDebts float64
 
 	for _, acct := range accounts {
-		if acct.Balance == nil || *acct.Balance == 0 {
+		if acct.Balance == nil || *acct.Balance == 0 || acct.Type == nil {
 			continue
 		}
 		balance := *acct.Balance
@@ -240,7 +240,7 @@ func (s *ReportService) Balance(ctx context.Context, req *ledgerV1.BalanceReport
 		}
 	}
 
-	netWorth := totalAssets + totalDebts // debts are negative
+	netWorth := totalAssets - totalDebts // totalDebts is positive (negated liability balance)
 	return &ledgerV1.BalanceReportResponse{
 		Assets:   assetPoints,
 		Debts:    debtPoints,

@@ -147,7 +147,10 @@ func (r *PayeeRepo) Toggle(ctx context.Context, id int64) (*ledgerV1.Payee, erro
 		}
 		return nil, ledgerV1.ErrorInternalServerError("get payee failed")
 	}
-	updated, _ := r.entClient.Client().Payee.UpdateOneID(id).SetEnable(!*entity.Enable).Save(ctx)
+	updated, err := r.entClient.Client().Payee.UpdateOneID(id).SetEnable(!boolVal(entity.Enable)).Save(ctx)
+	if err != nil {
+		return nil, ledgerV1.ErrorInternalServerError("toggle payee failed")
+	}
 	return r.mapper.ToDTO(updated), nil
 }
 
@@ -159,7 +162,10 @@ func (r *PayeeRepo) ToggleCanExpense(ctx context.Context, id int64) (*ledgerV1.P
 		}
 		return nil, ledgerV1.ErrorInternalServerError("get payee failed")
 	}
-	updated, _ := r.entClient.Client().Payee.UpdateOneID(id).SetCanExpense(!*entity.CanExpense).Save(ctx)
+	updated, err := r.entClient.Client().Payee.UpdateOneID(id).SetCanExpense(!boolVal(entity.CanExpense)).Save(ctx)
+	if err != nil {
+		return nil, ledgerV1.ErrorInternalServerError("toggle payee can_expense failed")
+	}
 	return r.mapper.ToDTO(updated), nil
 }
 
@@ -171,6 +177,9 @@ func (r *PayeeRepo) ToggleCanIncome(ctx context.Context, id int64) (*ledgerV1.Pa
 		}
 		return nil, ledgerV1.ErrorInternalServerError("get payee failed")
 	}
-	updated, _ := r.entClient.Client().Payee.UpdateOneID(id).SetCanIncome(!*entity.CanIncome).Save(ctx)
+	updated, err := r.entClient.Client().Payee.UpdateOneID(id).SetCanIncome(!boolVal(entity.CanIncome)).Save(ctx)
+	if err != nil {
+		return nil, ledgerV1.ErrorInternalServerError("toggle payee can_income failed")
+	}
 	return r.mapper.ToDTO(updated), nil
 }

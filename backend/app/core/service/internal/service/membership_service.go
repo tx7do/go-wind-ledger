@@ -11,6 +11,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"go-wind-ledger/app/core/service/internal/data"
+	"go-wind-ledger/pkg/metadata"
 
 	identityV1 "go-wind-ledger/api/gen/go/identity/service/v1"
 	permissionV1 "go-wind-ledger/api/gen/go/permission/service/v1"
@@ -133,9 +134,16 @@ func (s *MembershipService) InviteMember(ctx context.Context, req *identityV1.In
 		return nil, identityV1.ErrorNotFound("user not found")
 	}
 
-	// 检查是否已存在成员关系
+	// 检查是否已存在成员关系；若此前被拒绝（REJECTED），允许重新邀请
 	existing, _ := s.membershipRepo.FindByTenantAndUser(ctx, req.GetTenantId(), user.GetId())
 	if existing != nil {
+		if existing.GetStatus() == identityV1.Membership_REJECTED {
+			updateData := &identityV1.Membership{
+				Status: identityV1.Membership_INVITED.Enum(),
+				RoleId: req.RoleId,
+			}
+			return s.membershipRepo.Update(ctx, existing.GetId(), updateData, nil)
+		}
 		return nil, identityV1.ErrorBadRequest("membership already exists")
 	}
 
@@ -159,6 +167,11 @@ func (s *MembershipService) AcceptInvite(ctx context.Context, req *identityV1.Ac
 	m, err := s.membershipRepo.FindByID(ctx, req.GetId())
 	if err != nil {
 		return nil, err
+	}
+	if operator, err := metadata.FromServerContext(ctx); err == nil && operator.GetUserId() != 0 {
+		if m.GetUserId() != operator.GetUserId() {
+			return nil, identityV1.ErrorForbidden("cannot accept another user's invitation")
+		}
 	}
 	if m.GetStatus() != identityV1.Membership_INVITED {
 		return nil, identityV1.ErrorBadRequest("membership is not in invited status")
@@ -184,6 +197,11 @@ func (s *MembershipService) RejectInvite(ctx context.Context, req *identityV1.Re
 	m, err := s.membershipRepo.FindByID(ctx, req.GetId())
 	if err != nil {
 		return nil, err
+	}
+	if operator, err := metadata.FromServerContext(ctx); err == nil && operator.GetUserId() != 0 {
+		if m.GetUserId() != operator.GetUserId() {
+			return nil, identityV1.ErrorForbidden("cannot reject another user's invitation")
+		}
 	}
 	if m.GetStatus() != identityV1.Membership_INVITED {
 		return nil, identityV1.ErrorBadRequest("membership is not in invited status")

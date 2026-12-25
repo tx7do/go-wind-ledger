@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"time"
 
 	"github.com/go-kratos/kratos/v2/log"
 	paginationV1 "github.com/tx7do/go-crud/api/gen/go/pagination/v1"
@@ -35,11 +36,15 @@ func (s *NoteDayService) Get(ctx context.Context, req *ledgerV1.GetNoteDayReques
 }
 
 func (s *NoteDayService) Create(ctx context.Context, req *ledgerV1.CreateNoteDayRequest) (*ledgerV1.NoteDay, error) {
-	if req.Data == nil {
+	if req == nil || req.Data == nil {
 		return nil, ledgerV1.ErrorBadRequest("invalid request")
 	}
 	// Calculate totalCount based on date range and interval
 	d := req.Data
+	zero := int32(0)
+	if d.RunCount == nil {
+		d.RunCount = &zero
+	}
 	if d.RepeatType != nil && d.StartDate != nil {
 		repeatType := d.GetRepeatType()
 		if repeatType == 0 { // Once
@@ -48,6 +53,9 @@ func (s *NoteDayService) Create(ctx context.Context, req *ledgerV1.CreateNoteDay
 			d.EndDate = d.StartDate
 			d.NextDate = d.StartDate
 		} else if d.EndDate != nil && d.Interval != nil {
+			if d.GetEndDate() < d.GetStartDate() {
+				return nil, ledgerV1.ErrorBadRequest("end date must be on or after start date")
+			}
 			interval := d.GetInterval()
 			if interval < 1 {
 				interval = 1
@@ -63,6 +71,9 @@ func (s *NoteDayService) Create(ctx context.Context, req *ledgerV1.CreateNoteDay
 			case 3: // Yearly
 				count = int32(diffDays/365)/interval + 1
 			}
+			if count < 1 {
+				count = 1
+			}
 			d.TotalCount = &count
 			d.NextDate = d.StartDate
 		}
@@ -71,6 +82,9 @@ func (s *NoteDayService) Create(ctx context.Context, req *ledgerV1.CreateNoteDay
 }
 
 func (s *NoteDayService) Update(ctx context.Context, req *ledgerV1.UpdateNoteDayRequest) (*ledgerV1.NoteDay, error) {
+	if req == nil || req.Data == nil {
+		return nil, ledgerV1.ErrorBadRequest("invalid request")
+	}
 	return s.noteDayRepo.Update(ctx, req.GetId(), req.Data, req.GetUpdateMask())
 }
 
@@ -81,63 +95,75 @@ func (s *NoteDayService) Delete(ctx context.Context, req *ledgerV1.DeleteNoteDay
 	return &emptypb.Empty{}, nil
 }
 
-// Run advances nextDate by interval and increments runCount.
+func shiftNoteDayDate(currentMs int64, repeatType int32, interval int32, dir int) int64 {
+	if repeatType == 0 || currentMs == 0 {
+		return currentMs
+	}
+	if interval < 1 {
+		interval = 1
+	}
+	step := int(interval) * dir
+	t := time.UnixMilli(currentMs)
+	switch repeatType {
+	case 1: // Daily
+		return t.AddDate(0, 0, step).UnixMilli()
+	case 2: // Monthly
+		return t.AddDate(0, step, 0).UnixMilli()
+	case 3: // Yearly
+		return t.AddDate(step, 0, 0).UnixMilli()
+	default:
+		return currentMs
+	}
+}
+
+// Run advances nextDate by interval and increments runCount atomically.
 func (s *NoteDayService) Run(ctx context.Context, req *ledgerV1.RunNoteDayRequest) (*ledgerV1.NoteDay, error) {
+	if req == nil || req.GetId() == 0 {
+		return nil, ledgerV1.ErrorBadRequest("invalid id")
+	}
 	nd, err := s.noteDayRepo.Get(ctx, req.GetId())
 	if err != nil {
 		return nil, err
 	}
-	repeatType := nd.GetRepeatType()
-	interval := nd.GetInterval()
-	if interval < 1 {
-		interval = 1
+	currentRunCount := nd.GetRunCount()
+	if nd.GetTotalCount() > 0 && currentRunCount >= nd.GetTotalCount() {
+		return nil, ledgerV1.ErrorBadRequest("note day has already completed all runs")
 	}
 
-	var nextDate int64
-	switch repeatType {
-	case 1: // Daily
-		nextDate = nd.GetNextDate() + int64(interval)*24*3600*1000
-	case 2: // Monthly
-		nextDate = nd.GetNextDate() + int64(interval)*30*24*3600*1000
-	case 3: // Yearly
-		nextDate = nd.GetNextDate() + int64(interval)*365*24*3600*1000
-	}
-
-	runCount := nd.GetRunCount() + 1
-	if err := s.noteDayRepo.UpdateNextDate(ctx, req.GetId(), nextDate, runCount); err != nil {
+	nextDate := shiftNoteDayDate(nd.GetNextDate(), nd.GetRepeatType(), nd.GetInterval(), 1)
+	runCount := currentRunCount + 1
+	updated, err := s.noteDayRepo.UpdateNextDateCAS(ctx, req.GetId(), currentRunCount, nextDate, runCount)
+	if err != nil {
 		return nil, ledgerV1.ErrorInternalServerError("update next date failed")
+	}
+	if !updated {
+		return nil, ledgerV1.ErrorConflict("note day state changed concurrently, please retry")
 	}
 	return s.noteDayRepo.Get(ctx, req.GetId())
 }
 
-// Recall reverses the Run operation.
+// Recall reverses the Run operation atomically.
 func (s *NoteDayService) Recall(ctx context.Context, req *ledgerV1.RecallNoteDayRequest) (*ledgerV1.NoteDay, error) {
+	if req == nil || req.GetId() == 0 {
+		return nil, ledgerV1.ErrorBadRequest("invalid id")
+	}
 	nd, err := s.noteDayRepo.Get(ctx, req.GetId())
 	if err != nil {
 		return nil, err
 	}
-	if nd.GetRunCount() <= 0 {
+	currentRunCount := nd.GetRunCount()
+	if currentRunCount <= 0 {
 		return nil, ledgerV1.ErrorBadRequest("no runs to recall")
 	}
-	repeatType := nd.GetRepeatType()
-	interval := nd.GetInterval()
-	if interval < 1 {
-		interval = 1
-	}
 
-	var nextDate int64
-	switch repeatType {
-	case 1:
-		nextDate = nd.GetNextDate() - int64(interval)*24*3600*1000
-	case 2:
-		nextDate = nd.GetNextDate() - int64(interval)*30*24*3600*1000
-	case 3:
-		nextDate = nd.GetNextDate() - int64(interval)*365*24*3600*1000
-	}
-
-	runCount := nd.GetRunCount() - 1
-	if err := s.noteDayRepo.UpdateNextDate(ctx, req.GetId(), nextDate, runCount); err != nil {
+	nextDate := shiftNoteDayDate(nd.GetNextDate(), nd.GetRepeatType(), nd.GetInterval(), -1)
+	runCount := currentRunCount - 1
+	updated, err := s.noteDayRepo.UpdateNextDateCAS(ctx, req.GetId(), currentRunCount, nextDate, runCount)
+	if err != nil {
 		return nil, ledgerV1.ErrorInternalServerError("update next date failed")
+	}
+	if !updated {
+		return nil, ledgerV1.ErrorConflict("note day state changed concurrently, please retry")
 	}
 	return s.noteDayRepo.Get(ctx, req.GetId())
 }

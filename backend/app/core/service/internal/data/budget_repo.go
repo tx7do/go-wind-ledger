@@ -223,6 +223,7 @@ func (r *BudgetRepo) CalculateUsedAmount(ctx context.Context, b *ledgerV1.Budget
 	q := r.entClient.Client().BalanceFlow.Query().
 		Where(
 			balanceflow.BookIDEQ(b.GetBookId()),
+			balanceflow.TypeEQ(balanceflow.TypeFlowTypeExpense),
 			balanceflow.ConfirmEQ(true),
 			balanceflow.IncludeEQ(true),
 		)

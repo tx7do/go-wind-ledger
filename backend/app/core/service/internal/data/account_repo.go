@@ -15,6 +15,7 @@ import (
 
 	"go-wind-ledger/app/core/service/internal/data/ent"
 	"go-wind-ledger/app/core/service/internal/data/ent/account"
+	"go-wind-ledger/app/core/service/internal/data/ent/balanceflow"
 	"go-wind-ledger/app/core/service/internal/data/ent/predicate"
 
 	ledgerV1 "go-wind-ledger/api/gen/go/ledger/service/v1"
@@ -171,6 +172,13 @@ func (r *AccountRepo) Delete(ctx context.Context, id int64) error {
 	return r.entClient.Client().Account.DeleteOneID(id).Exec(ctx)
 }
 
+func boolVal(p *bool) bool {
+	if p == nil {
+		return false
+	}
+	return *p
+}
+
 func (r *AccountRepo) Toggle(ctx context.Context, id int64) (*ledgerV1.Account, error) {
 	entity, err := r.entClient.Client().Account.Query().Where(account.IDEQ(id)).Only(ctx)
 	if err != nil {
@@ -179,7 +187,10 @@ func (r *AccountRepo) Toggle(ctx context.Context, id int64) (*ledgerV1.Account, 
 		}
 		return nil, ledgerV1.ErrorInternalServerError("get account failed")
 	}
-	updated, _ := r.entClient.Client().Account.UpdateOneID(id).SetEnable(!*entity.Enable).Save(ctx)
+	updated, err := r.entClient.Client().Account.UpdateOneID(id).SetEnable(!boolVal(entity.Enable)).Save(ctx)
+	if err != nil {
+		return nil, ledgerV1.ErrorInternalServerError("toggle account failed")
+	}
 	return r.mapper.ToDTO(updated), nil
 }
 
@@ -191,7 +202,10 @@ func (r *AccountRepo) ToggleInclude(ctx context.Context, id int64) (*ledgerV1.Ac
 		}
 		return nil, ledgerV1.ErrorInternalServerError("get account failed")
 	}
-	updated, _ := r.entClient.Client().Account.UpdateOneID(id).SetInclude(!*entity.Include).Save(ctx)
+	updated, err := r.entClient.Client().Account.UpdateOneID(id).SetInclude(!boolVal(entity.Include)).Save(ctx)
+	if err != nil {
+		return nil, ledgerV1.ErrorInternalServerError("toggle account include failed")
+	}
 	return r.mapper.ToDTO(updated), nil
 }
 
@@ -203,7 +217,10 @@ func (r *AccountRepo) ToggleCanExpense(ctx context.Context, id int64) (*ledgerV1
 		}
 		return nil, ledgerV1.ErrorInternalServerError("get account failed")
 	}
-	updated, _ := r.entClient.Client().Account.UpdateOneID(id).SetCanExpense(!*entity.CanExpense).Save(ctx)
+	updated, err := r.entClient.Client().Account.UpdateOneID(id).SetCanExpense(!boolVal(entity.CanExpense)).Save(ctx)
+	if err != nil {
+		return nil, ledgerV1.ErrorInternalServerError("toggle account can_expense failed")
+	}
 	return r.mapper.ToDTO(updated), nil
 }
 
@@ -215,7 +232,10 @@ func (r *AccountRepo) ToggleCanIncome(ctx context.Context, id int64) (*ledgerV1.
 		}
 		return nil, ledgerV1.ErrorInternalServerError("get account failed")
 	}
-	updated, _ := r.entClient.Client().Account.UpdateOneID(id).SetCanIncome(!*entity.CanIncome).Save(ctx)
+	updated, err := r.entClient.Client().Account.UpdateOneID(id).SetCanIncome(!boolVal(entity.CanIncome)).Save(ctx)
+	if err != nil {
+		return nil, ledgerV1.ErrorInternalServerError("toggle account can_income failed")
+	}
 	return r.mapper.ToDTO(updated), nil
 }
 
@@ -227,7 +247,10 @@ func (r *AccountRepo) ToggleCanTransferFrom(ctx context.Context, id int64) (*led
 		}
 		return nil, ledgerV1.ErrorInternalServerError("get account failed")
 	}
-	updated, _ := r.entClient.Client().Account.UpdateOneID(id).SetCanTransferFrom(!*entity.CanTransferFrom).Save(ctx)
+	updated, err := r.entClient.Client().Account.UpdateOneID(id).SetCanTransferFrom(!boolVal(entity.CanTransferFrom)).Save(ctx)
+	if err != nil {
+		return nil, ledgerV1.ErrorInternalServerError("toggle account can_transfer_from failed")
+	}
 	return r.mapper.ToDTO(updated), nil
 }
 
@@ -239,13 +262,80 @@ func (r *AccountRepo) ToggleCanTransferTo(ctx context.Context, id int64) (*ledge
 		}
 		return nil, ledgerV1.ErrorInternalServerError("get account failed")
 	}
-	updated, _ := r.entClient.Client().Account.UpdateOneID(id).SetCanTransferTo(!*entity.CanTransferTo).Save(ctx)
+	updated, err := r.entClient.Client().Account.UpdateOneID(id).SetCanTransferTo(!boolVal(entity.CanTransferTo)).Save(ctx)
+	if err != nil {
+		return nil, ledgerV1.ErrorInternalServerError("toggle account can_transfer_to failed")
+	}
 	return r.mapper.ToDTO(updated), nil
 }
 
 func (r *AccountRepo) UpdateBalance(ctx context.Context, id int64, newBalance float64) error {
 	_, err := r.entClient.Client().Account.UpdateOneID(id).SetBalance(newBalance).Save(ctx)
 	return err
+}
+
+// AdjustBalanceAtomic updates the account balance and creates an ADJUST flow
+// record inside a single transaction.
+func (r *AccountRepo) AdjustBalanceAtomic(ctx context.Context, id int64, newBalance float64, bookID int64, title, notes *string, createTime int64) (*ledgerV1.Account, error) {
+	tx, err := r.entClient.Client().Tx(ctx)
+	if err != nil {
+		return nil, ledgerV1.ErrorInternalServerError("start transaction failed")
+	}
+	var opErr error
+	defer func() {
+		if p := recover(); p != nil {
+			_ = tx.Rollback()
+			panic(p)
+		}
+		if opErr != nil {
+			_ = tx.Rollback()
+			return
+		}
+		if commitErr := tx.Commit(); commitErr != nil {
+			opErr = ledgerV1.ErrorInternalServerError("commit transaction failed")
+		}
+	}()
+
+	updated, err := tx.Account.UpdateOneID(id).
+		SetBalance(newBalance).
+		SetUpdatedAt(time.Now()).
+		Save(ctx)
+	if err != nil {
+		if ent.IsNotFound(err) {
+			opErr = ledgerV1.ErrorNotFound("account not found")
+		} else {
+			opErr = ledgerV1.ErrorInternalServerError("update balance failed")
+		}
+		return nil, opErr
+	}
+
+	now := time.Now().UnixMilli()
+	if createTime == 0 {
+		createTime = now
+	}
+	confirmTrue := true
+	includeTrue := true
+	_, err = tx.BalanceFlow.Create().
+		SetType(balanceflow.TypeFlowTypeAdjust).
+		SetAccountID(id).
+		SetAmount(newBalance).
+		SetConvertedAmount(newBalance).
+		SetBookID(bookID).
+		SetNillableTitle(title).
+		SetNillableNotes(notes).
+		SetConfirm(confirmTrue).
+		SetInclude(includeTrue).
+		SetCreateTime(createTime).
+		SetInsertAt(now).
+		SetCreatedAt(time.Now()).
+		Save(ctx)
+	if err != nil {
+		r.log.Errorf("failed to create ADJUST flow for account id=%d new=%.2f: %s", id, newBalance, err.Error())
+		opErr = ledgerV1.ErrorInternalServerError("create adjust flow failed")
+		return nil, opErr
+	}
+
+	return r.mapper.ToDTO(updated), nil
 }
 
 // Overview returns an aggregated view of assets and debts based on accounts

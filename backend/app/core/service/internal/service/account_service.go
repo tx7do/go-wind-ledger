@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"math"
+	"strconv"
 
 	"github.com/go-kratos/kratos/v2/log"
 	paginationV1 "github.com/tx7do/go-crud/api/gen/go/pagination/v1"
@@ -82,49 +84,25 @@ func (s *AccountService) ToggleCanTransferTo(ctx context.Context, req *ledgerV1.
 	return s.accountRepo.ToggleCanTransferTo(ctx, req.GetId())
 }
 
-// AdjustBalance implements balance adjustment with ADJUST flow creation.
+// AdjustBalance implements atomic balance adjustment with ADJUST flow creation.
 // Maps to Java AccountService.adjustBalance.
 func (s *AccountService) AdjustBalance(ctx context.Context, req *ledgerV1.AdjustBalanceRequest) (*ledgerV1.Account, error) {
-	// Get current account
-	acct, err := s.accountRepo.Get(ctx, req.GetId())
-	if err != nil {
-		return nil, err
+	if req == nil || req.GetId() == 0 {
+		return nil, ledgerV1.ErrorBadRequest("invalid request")
 	}
-
-	newBalance := req.GetBalance()
-	oldBalance := acct.GetBalance()
-
-	// Update account balance
-	if err := s.accountRepo.UpdateBalance(ctx, req.GetId(), data.StrToFloat(newBalance)); err != nil {
-		return nil, ledgerV1.ErrorInternalServerError("update balance failed")
+	newBalance, err := strconv.ParseFloat(req.GetBalance(), 64)
+	if err != nil || math.IsNaN(newBalance) || math.IsInf(newBalance, 0) {
+		return nil, ledgerV1.ErrorBadRequest("invalid balance value")
 	}
-
-	// Create ADJUST flow record to document the balance change
-	confirmTrue := true
-	includeTrue := true
-	createTime := req.GetCreateTime()
-
-	adjustFlow := &ledgerV1.BalanceFlow{
-		Type:       ledgerV1.FlowType_FLOW_TYPE_ADJUST.Enum(),
-		AccountId:  &req.Id,
-		Amount:     &newBalance, // The new balance is stored as amount for ADJUST
-		BookId:     &req.BookId,
-		Title:      req.Title,
-		Notes:      req.Notes,
-		Confirm:    &confirmTrue,
-		Include:    &includeTrue,
-		CreateTime: &createTime,
-	}
-
-	if _, err := s.flowRepo.CreateFlow(ctx, adjustFlow); err != nil {
-		s.log.Errorf("failed to create ADJUST flow for balance change: old=%.2f new=%.2f: %s", oldBalance, newBalance, err.Error())
-		// Attempt to rollback the balance change
-		_ = s.accountRepo.UpdateBalance(ctx, req.GetId(), data.StrToFloat(oldBalance))
-		return nil, ledgerV1.ErrorInternalServerError("create adjust flow failed, balance rolled back")
-	}
-
-	return s.accountRepo.Get(ctx, req.GetId())
-
+	return s.accountRepo.AdjustBalanceAtomic(
+		ctx,
+		req.GetId(),
+		newBalance,
+		req.GetBookId(),
+		req.Title,
+		req.Notes,
+		req.GetCreateTime(),
+	)
 }
 
 // Overview returns an aggregated view of assets and debts across all enabled,

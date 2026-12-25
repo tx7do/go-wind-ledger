@@ -139,6 +139,9 @@ func (r *CategoryRepo) Update(ctx context.Context, id int64, data *ledgerV1.Cate
 	if data == nil {
 		return nil, ledgerV1.ErrorBadRequest("invalid parameter")
 	}
+	if data.ParentId != nil && *data.ParentId == id {
+		return nil, ledgerV1.ErrorBadRequest("category cannot be its own parent")
+	}
 	builder := r.entClient.Client().Category.UpdateOneID(id).
 		SetNillableName(data.Name).
 		SetNillableNotes(data.Notes).
@@ -156,10 +159,20 @@ func (r *CategoryRepo) Update(ctx context.Context, id int64, data *ledgerV1.Cate
 }
 
 func (r *CategoryRepo) Delete(ctx context.Context, id int64) error {
-	count, _ := r.entClient.Client().CategoryRelation.Query().
+	count, err := r.entClient.Client().CategoryRelation.Query().
 		Where(func(s *sql.Selector) { s.Where(sql.EQ("category_id", id)) }).Count(ctx)
+	if err != nil {
+		return ledgerV1.ErrorInternalServerError("check category relations failed")
+	}
 	if count > 0 {
 		return ledgerV1.ErrorConflict("category has related balance flows, cannot delete")
+	}
+	childCount, err := r.entClient.Client().Category.Query().Where(category.ParentIDEQ(id)).Count(ctx)
+	if err != nil {
+		return ledgerV1.ErrorInternalServerError("check child categories failed")
+	}
+	if childCount > 0 {
+		return ledgerV1.ErrorConflict("category has child categories, cannot delete")
 	}
 	return r.entClient.Client().Category.DeleteOneID(id).Exec(ctx)
 }
@@ -172,7 +185,10 @@ func (r *CategoryRepo) Toggle(ctx context.Context, id int64) (*ledgerV1.Category
 		}
 		return nil, ledgerV1.ErrorInternalServerError("get category failed")
 	}
-	updated, _ := r.entClient.Client().Category.UpdateOneID(id).SetEnable(!*entity.Enable).Save(ctx)
+	updated, err := r.entClient.Client().Category.UpdateOneID(id).SetEnable(!boolVal(entity.Enable)).Save(ctx)
+	if err != nil {
+		return nil, ledgerV1.ErrorInternalServerError("toggle category failed")
+	}
 	return r.mapper.ToDTO(updated), nil
 }
 

@@ -342,14 +342,14 @@ func (s *LedgerAuthService) InitState(ctx context.Context, _ *emptypb.Empty) (*a
 		User: userInfo,
 	}
 
-	// 3. 查询用户可访问的租户（通过 membership 关联）
+	// 3. 查询用户可访问的租户（仅 ACTIVE 成员关系）
 	memberships, err := s.membershipRepo.FindByUser(privacyCtx, int64(userID))
 	if err != nil {
 		s.log.Errorf("find memberships by user failed: %s", err.Error())
 	}
 	var availableTenantIDs []int64
 	for _, m := range memberships {
-		if m.GetTenantId() > 0 {
+		if m.GetTenantId() > 0 && m.GetStatus() == identityV1.Membership_ACTIVE {
 			availableTenantIDs = append(availableTenantIDs, m.GetTenantId())
 		}
 	}
@@ -438,8 +438,9 @@ func (s *LedgerAuthService) SetDefaultBook(ctx context.Context, req *appV1.SetDe
 		return nil, identityV1.ErrorBadRequest("book has no tenant")
 	}
 
-	// 检查用户是否属于该租户
-	if _, err := s.membershipRepo.FindByTenantAndUser(privacyCtx, *bookEntity.TenantID, int64(userID)); err != nil {
+	// 检查用户是否属于该租户且处于 ACTIVE 状态
+	m, err := s.membershipRepo.FindByTenantAndUser(privacyCtx, *bookEntity.TenantID, int64(userID))
+	if err != nil || m.GetStatus() != identityV1.Membership_ACTIVE {
 		return nil, identityV1.ErrorForbidden("book not accessible")
 	}
 
@@ -471,8 +472,9 @@ func (s *LedgerAuthService) SetDefaultTenant(ctx context.Context, req *appV1.Set
 
 	privacyCtx := newPrivacyCtx(ctx)
 
-	// 1. 验证用户属于该租户（membership 存在）
-	if _, err := s.membershipRepo.FindByTenantAndUser(privacyCtx, req.GetTenantId(), int64(userID)); err != nil {
+	// 1. 验证用户属于该租户且处于 ACTIVE 状态
+	m, err := s.membershipRepo.FindByTenantAndUser(privacyCtx, req.GetTenantId(), int64(userID))
+	if err != nil || m.GetStatus() != identityV1.Membership_ACTIVE {
 		return nil, identityV1.ErrorForbidden("tenant not accessible")
 	}
 

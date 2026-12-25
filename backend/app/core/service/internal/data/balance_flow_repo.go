@@ -2,6 +2,7 @@ package data
 
 import (
 	"context"
+	"math"
 	"time"
 
 	"entgo.io/ent/dialect/sql"
@@ -18,6 +19,7 @@ import (
 	"go-wind-ledger/app/core/service/internal/data/ent/account"
 	"go-wind-ledger/app/core/service/internal/data/ent/balanceflow"
 	"go-wind-ledger/app/core/service/internal/data/ent/categoryrelation"
+	"go-wind-ledger/app/core/service/internal/data/ent/flowfile"
 	"go-wind-ledger/app/core/service/internal/data/ent/predicate"
 	"go-wind-ledger/app/core/service/internal/data/ent/tagrelation"
 
@@ -182,13 +184,388 @@ func (r *BalanceFlowRepo) Delete(ctx context.Context, id int64) error {
 
 // === Core Accounting Logic ===
 
+// isValidFinite checks that a float64 is neither NaN nor Inf.
+func isValidFinite(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0)
+}
+
+func (r *BalanceFlowRepo) withTx(ctx context.Context, fn func(tx *ent.Tx) error) (err error) {
+	tx, err := r.entClient.Client().Tx(ctx)
+	if err != nil {
+		r.log.Errorf("start transaction failed: %s", err.Error())
+		return ledgerV1.ErrorInternalServerError("start transaction failed")
+	}
+	defer func() {
+		if p := recover(); p != nil {
+			_ = tx.Rollback()
+			panic(p)
+		}
+		if err != nil {
+			if rbErr := tx.Rollback(); rbErr != nil {
+				r.log.Errorf("rollback transaction failed: %s", rbErr.Error())
+			}
+			return
+		}
+		if commitErr := tx.Commit(); commitErr != nil {
+			r.log.Errorf("commit transaction failed: %s", commitErr.Error())
+			err = ledgerV1.ErrorInternalServerError("commit transaction failed")
+		}
+	}()
+	return fn(tx)
+}
+
+func (r *BalanceFlowRepo) createFlowTx(ctx context.Context, tx *ent.Tx, data *ledgerV1.BalanceFlow) (*ent.BalanceFlow, error) {
+	now := time.Now().UnixMilli()
+	builder := tx.BalanceFlow.Create().
+		SetNillableBookID(data.BookId).
+		SetNillableAmount(strPtrToFloatPtr(data.Amount)).
+		SetNillableConvertedAmount(strPtrToFloatPtr(data.ConvertedAmount)).
+		SetNillableAccountID(data.AccountId).
+		SetNillableToAccountID(data.ToAccountId).
+		SetNillablePayeeID(data.PayeeId).
+		SetNillableCreatorID(data.CreatorId).
+		SetNillableCreateTime(data.CreateTime).
+		SetNillableTitle(data.Title).
+		SetNillableNotes(data.Notes).
+		SetNillableConfirm(data.Confirm).
+		SetNillableInclude(data.Include).
+		SetInsertAt(now).
+		SetNillableCreatedBy(data.CreatedBy).
+		SetCreatedAt(time.Now())
+
+	if data.Type != nil {
+		builder = builder.SetType(balanceflow.Type(data.Type.String()))
+	}
+
+	return builder.Save(ctx)
+}
+
+func (r *BalanceFlowRepo) createRelationsTx(ctx context.Context, tx *ent.Tx, flowID int64, data *ledgerV1.BalanceFlow) error {
+	if len(data.Categories) > 0 {
+		bulk := make([]*ent.CategoryRelationCreate, 0, len(data.Categories))
+		for _, c := range data.Categories {
+			amt := StrToFloat(c.GetAmount())
+			b := tx.CategoryRelation.Create().
+				SetBalanceFlowID(flowID).
+				SetCategoryID(c.GetCategoryId()).
+				SetAmount(amt)
+			if c.ConvertedAmount != nil && *c.ConvertedAmount != "" {
+				b = b.SetConvertedAmount(StrToFloat(c.GetConvertedAmount()))
+			} else {
+				b = b.SetConvertedAmount(amt)
+			}
+			bulk = append(bulk, b)
+		}
+		if _, err := tx.CategoryRelation.CreateBulk(bulk...).Save(ctx); err != nil {
+			return err
+		}
+	}
+	if len(data.Tags) > 0 {
+		bulk := make([]*ent.TagRelationCreate, 0, len(data.Tags))
+		for _, t := range data.Tags {
+			amt := StrToFloat(t.GetAmount())
+			b := tx.TagRelation.Create().
+				SetBalanceFlowID(flowID).
+				SetTagID(t.GetTagId()).
+				SetAmount(amt)
+			if t.ConvertedAmount != nil && *t.ConvertedAmount != "" {
+				b = b.SetConvertedAmount(StrToFloat(t.GetConvertedAmount()))
+			} else {
+				b = b.SetConvertedAmount(amt)
+			}
+			bulk = append(bulk, b)
+		}
+		if _, err := tx.TagRelation.CreateBulk(bulk...).Save(ctx); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *BalanceFlowRepo) deleteRelationsTx(ctx context.Context, tx *ent.Tx, flowID int64) error {
+	if _, err := tx.CategoryRelation.Delete().
+		Where(func(s *sql.Selector) { s.Where(sql.EQ("balance_flow_id", flowID)) }).Exec(ctx); err != nil {
+		return err
+	}
+	if _, err := tx.TagRelation.Delete().
+		Where(func(s *sql.Selector) { s.Where(sql.EQ("balance_flow_id", flowID)) }).Exec(ctx); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (r *BalanceFlowRepo) confirmBalanceTx(ctx context.Context, tx *ent.Tx, flow *ent.BalanceFlow) error {
+	if flow == nil || flow.Confirm == nil || !*flow.Confirm || flow.AccountID == nil || *flow.AccountID == 0 || flow.Type == nil {
+		return nil
+	}
+	amount := 0.0
+	if flow.Amount != nil {
+		amount = *flow.Amount
+	}
+	convertedAmount := amount
+	if flow.ConvertedAmount != nil {
+		convertedAmount = *flow.ConvertedAmount
+	}
+	if !isValidFinite(amount) || !isValidFinite(convertedAmount) {
+		return ledgerV1.ErrorBadRequest("invalid flow amount")
+	}
+
+	switch *flow.Type {
+	case balanceflow.TypeFlowTypeExpense:
+		return tx.Account.UpdateOneID(*flow.AccountID).
+			AddBalance(-amount).Exec(ctx)
+	case balanceflow.TypeFlowTypeIncome:
+		return tx.Account.UpdateOneID(*flow.AccountID).
+			AddBalance(amount).Exec(ctx)
+	case balanceflow.TypeFlowTypeTransfer:
+		if flow.ToAccountID == nil || *flow.ToAccountID == 0 {
+			return ledgerV1.ErrorBadRequest("target account required for transfer")
+		}
+		if *flow.AccountID == *flow.ToAccountID {
+			return ledgerV1.ErrorBadRequest("source and target account cannot be the same")
+		}
+		if err := tx.Account.UpdateOneID(*flow.AccountID).
+			AddBalance(-amount).Exec(ctx); err != nil {
+			return err
+		}
+		return tx.Account.UpdateOneID(*flow.ToAccountID).
+			AddBalance(convertedAmount).Exec(ctx)
+	case balanceflow.TypeFlowTypeAdjust:
+		return tx.Account.UpdateOneID(*flow.AccountID).
+			SetBalance(amount).Exec(ctx)
+	}
+	return nil
+}
+
+func (r *BalanceFlowRepo) refundBalanceTx(ctx context.Context, tx *ent.Tx, flow *ent.BalanceFlow) error {
+	if flow == nil || flow.Confirm == nil || !*flow.Confirm || flow.AccountID == nil || *flow.AccountID == 0 || flow.Type == nil {
+		return nil
+	}
+	amount := 0.0
+	if flow.Amount != nil {
+		amount = *flow.Amount
+	}
+	switch *flow.Type {
+	case balanceflow.TypeFlowTypeExpense:
+		return tx.Account.UpdateOneID(*flow.AccountID).
+			AddBalance(amount).Exec(ctx)
+	case balanceflow.TypeFlowTypeIncome:
+		return tx.Account.UpdateOneID(*flow.AccountID).
+			AddBalance(-amount).Exec(ctx)
+	case balanceflow.TypeFlowTypeTransfer:
+		if flow.ToAccountID == nil || *flow.ToAccountID == 0 {
+			return ledgerV1.ErrorBadRequest("target account required for transfer")
+		}
+		if err := tx.Account.UpdateOneID(*flow.AccountID).
+			AddBalance(amount).Exec(ctx); err != nil {
+			return err
+		}
+		converted := amount
+		if flow.ConvertedAmount != nil {
+			converted = *flow.ConvertedAmount
+		}
+		return tx.Account.UpdateOneID(*flow.ToAccountID).
+			AddBalance(-converted).Exec(ctx)
+	case balanceflow.TypeFlowTypeAdjust:
+		r.log.Warnf("cannot properly refund ADJUST flow id=%d", flow.ID)
+		return nil
+	}
+	return nil
+}
+
+// CreateAtomic creates a balance flow, its category/tag relations, and applies
+// balance updates (when confirm=true) in a single transaction.
+func (r *BalanceFlowRepo) CreateAtomic(ctx context.Context, data *ledgerV1.BalanceFlow) (*ledgerV1.BalanceFlow, error) {
+	var created *ent.BalanceFlow
+	err := r.withTx(ctx, func(tx *ent.Tx) error {
+		saved, err := r.createFlowTx(ctx, tx, data)
+		if err != nil {
+			r.log.Errorf("create balance flow failed: %s", err.Error())
+			return ledgerV1.ErrorInternalServerError("create balance flow failed")
+		}
+		if err := r.createRelationsTx(ctx, tx, saved.ID, data); err != nil {
+			r.log.Errorf("create flow relations failed: %s", err.Error())
+			return ledgerV1.ErrorInternalServerError("create flow relations failed")
+		}
+		if saved.Confirm != nil && *saved.Confirm {
+			if err := r.confirmBalanceTx(ctx, tx, saved); err != nil {
+				r.log.Errorf("confirm balance failed: %s", err.Error())
+				return err
+			}
+		}
+		created = saved
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return r.mapper.ToDTO(created), nil
+}
+
+// UpdateAtomic replaces an existing flow inside a single transaction:
+// creates new flow + relations, applies new balance (if confirmed), reassigns
+// attachments, refunds old balance (if confirmed), deletes old relations and old flow.
+func (r *BalanceFlowRepo) UpdateAtomic(ctx context.Context, oldID int64, data *ledgerV1.BalanceFlow) (*ledgerV1.BalanceFlow, error) {
+	var created *ent.BalanceFlow
+	err := r.withTx(ctx, func(tx *ent.Tx) error {
+		oldFlow, err := tx.BalanceFlow.Query().Where(balanceflow.IDEQ(oldID)).Only(ctx)
+		if err != nil {
+			if ent.IsNotFound(err) {
+				return ledgerV1.ErrorNotFound("balance flow not found")
+			}
+			return ledgerV1.ErrorInternalServerError("get balance flow failed")
+		}
+		if oldFlow.Type != nil && *oldFlow.Type == balanceflow.TypeFlowTypeAdjust {
+			return ledgerV1.ErrorBadRequest("adjust flow cannot be updated directly")
+		}
+
+		// Refund old balance first (inside tx)
+		if err := r.refundBalanceTx(ctx, tx, oldFlow); err != nil {
+			r.log.Errorf("refundBalance failed for old flow %d: %s", oldID, err.Error())
+			return ledgerV1.ErrorInternalServerError("refund balance failed")
+		}
+
+		// Create new flow + relations
+		saved, err := r.createFlowTx(ctx, tx, data)
+		if err != nil {
+			r.log.Errorf("create replacement balance flow failed: %s", err.Error())
+			return ledgerV1.ErrorInternalServerError("create balance flow failed")
+		}
+		if err := r.createRelationsTx(ctx, tx, saved.ID, data); err != nil {
+			r.log.Errorf("create replacement flow relations failed: %s", err.Error())
+			return ledgerV1.ErrorInternalServerError("create flow relations failed")
+		}
+		if saved.Confirm != nil && *saved.Confirm {
+			if err := r.confirmBalanceTx(ctx, tx, saved); err != nil {
+				r.log.Errorf("confirm replacement balance failed: %s", err.Error())
+				return err
+			}
+		}
+
+		// Migrate attachments from old flow to new flow
+		if _, err := tx.FlowFile.Update().
+			Where(flowfile.FlowIDEQ(oldID)).
+			SetFlowID(saved.ID).
+			Save(ctx); err != nil {
+			r.log.Errorf("migrate attachments from flow %d to %d failed: %s", oldID, saved.ID, err.Error())
+			return ledgerV1.ErrorInternalServerError("migrate attachments failed")
+		}
+
+		// Clean up old relations and delete old flow
+		if err := r.deleteRelationsTx(ctx, tx, oldID); err != nil {
+			return ledgerV1.ErrorInternalServerError("delete old flow relations failed")
+		}
+		if err := tx.BalanceFlow.DeleteOneID(oldID).Exec(ctx); err != nil {
+			return ledgerV1.ErrorInternalServerError("delete old balance flow failed")
+		}
+
+		created = saved
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return r.mapper.ToDTO(created), nil
+}
+
+// DeleteAtomic refunds (if confirmed), deletes relations, and deletes the flow
+// inside a single transaction. Conditional delete prevents concurrent double-refund.
+func (r *BalanceFlowRepo) DeleteAtomic(ctx context.Context, id int64) error {
+	return r.withTx(ctx, func(tx *ent.Tx) error {
+		flow, err := tx.BalanceFlow.Query().Where(balanceflow.IDEQ(id)).Only(ctx)
+		if err != nil {
+			if ent.IsNotFound(err) {
+				return ledgerV1.ErrorNotFound("balance flow not found")
+			}
+			return ledgerV1.ErrorInternalServerError("get balance flow failed")
+		}
+
+		if err := r.deleteRelationsTx(ctx, tx, id); err != nil {
+			return ledgerV1.ErrorInternalServerError("delete flow relations failed")
+		}
+
+		affected, err := tx.BalanceFlow.Delete().Where(balanceflow.IDEQ(id)).Exec(ctx)
+		if err != nil {
+			return ledgerV1.ErrorInternalServerError("delete balance flow failed")
+		}
+		if affected == 0 {
+			return ledgerV1.ErrorNotFound("balance flow not found")
+		}
+
+		if flow.Confirm != nil && *flow.Confirm {
+			if err := r.refundBalanceTx(ctx, tx, flow); err != nil {
+				r.log.Errorf("refund balance failed for flow id=%d: %s", id, err.Error())
+				return ledgerV1.ErrorInternalServerError("refund balance failed, cannot delete flow")
+			}
+		}
+		return nil
+	})
+}
+
+// ConfirmAtomic atomically marks an unconfirmed flow as confirmed and applies
+// its balance update inside a single transaction. Conditional update prevents
+// concurrent double-confirm.
+func (r *BalanceFlowRepo) ConfirmAtomic(ctx context.Context, id int64) (*ledgerV1.BalanceFlow, error) {
+	var updated *ent.BalanceFlow
+	err := r.withTx(ctx, func(tx *ent.Tx) error {
+		flow, err := tx.BalanceFlow.Query().Where(balanceflow.IDEQ(id)).Only(ctx)
+		if err != nil {
+			if ent.IsNotFound(err) {
+				return ledgerV1.ErrorNotFound("balance flow not found")
+			}
+			return ledgerV1.ErrorInternalServerError("get balance flow failed")
+		}
+		if flow.Confirm != nil && *flow.Confirm {
+			updated = flow
+			return nil // already confirmed
+		}
+
+		affected, err := tx.BalanceFlow.Update().
+			Where(
+				balanceflow.IDEQ(id),
+				balanceflow.Or(balanceflow.ConfirmIsNil(), balanceflow.ConfirmEQ(false)),
+			).
+			SetConfirm(true).
+			SetUpdatedAt(time.Now()).
+			Save(ctx)
+		if err != nil {
+			return ledgerV1.ErrorInternalServerError("persist confirm flag failed")
+		}
+		if affected == 0 {
+			// Concurrent confirm won the race; return current state without double-applying balance.
+			current, err := tx.BalanceFlow.Query().Where(balanceflow.IDEQ(id)).Only(ctx)
+			if err != nil {
+				return ledgerV1.ErrorInternalServerError("get balance flow failed")
+			}
+			updated = current
+			return nil
+		}
+
+		confirmTrue := true
+		flow.Confirm = &confirmTrue
+		if err := r.confirmBalanceTx(ctx, tx, flow); err != nil {
+			r.log.Errorf("confirm balance failed for flow id=%d: %s", id, err.Error())
+			return ledgerV1.ErrorInternalServerError("confirm balance failed")
+		}
+		updated = flow
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return r.mapper.ToDTO(updated), nil
+}
+
 // ConfirmBalance updates account balances based on flow type.
 func (r *BalanceFlowRepo) ConfirmBalance(ctx context.Context, flow *ledgerV1.BalanceFlow) error {
 	if !flow.GetConfirm() || flow.GetAccountId() == 0 {
 		return nil
 	}
 	amount := StrToFloat(flow.GetAmount())
-	convertedAmount := StrToFloat(flow.GetConvertedAmount())
+	convertedAmount := amount
+	if flow.ConvertedAmount != nil && *flow.ConvertedAmount != "" {
+		convertedAmount = StrToFloat(flow.GetConvertedAmount())
+	}
 
 	switch flow.GetType() {
 	case ledgerV1.FlowType_FLOW_TYPE_EXPENSE:
@@ -198,6 +575,9 @@ func (r *BalanceFlowRepo) ConfirmBalance(ctx context.Context, flow *ledgerV1.Bal
 		return r.entClient.Client().Account.UpdateOneID(flow.GetAccountId()).
 			AddBalance(amount).Exec(ctx)
 	case ledgerV1.FlowType_FLOW_TYPE_TRANSFER:
+		if flow.GetToAccountId() == 0 || flow.GetAccountId() == flow.GetToAccountId() {
+			return ledgerV1.ErrorBadRequest("invalid transfer target account")
+		}
 		if err := r.entClient.Client().Account.UpdateOneID(flow.GetAccountId()).
 			AddBalance(-amount).Exec(ctx); err != nil {
 			return err
@@ -213,7 +593,7 @@ func (r *BalanceFlowRepo) ConfirmBalance(ctx context.Context, flow *ledgerV1.Bal
 
 // RefundBalance reverses confirmBalance when deleting a flow.
 func (r *BalanceFlowRepo) RefundBalance(ctx context.Context, flow *ent.BalanceFlow) error {
-	if flow.Confirm == nil || !*flow.Confirm || flow.AccountID == nil {
+	if flow == nil || flow.Confirm == nil || !*flow.Confirm || flow.AccountID == nil || flow.Type == nil {
 		return nil
 	}
 	amount := 0.0
@@ -228,11 +608,14 @@ func (r *BalanceFlowRepo) RefundBalance(ctx context.Context, flow *ent.BalanceFl
 		return r.entClient.Client().Account.UpdateOneID(*flow.AccountID).
 			AddBalance(-amount).Exec(ctx)
 	case balanceflow.TypeFlowTypeTransfer:
+		if flow.ToAccountID == nil || *flow.ToAccountID == 0 {
+			return ledgerV1.ErrorBadRequest("target account required for transfer")
+		}
 		if err := r.entClient.Client().Account.UpdateOneID(*flow.AccountID).
 			AddBalance(amount).Exec(ctx); err != nil {
 			return err
 		}
-		converted := 0.0
+		converted := amount
 		if flow.ConvertedAmount != nil {
 			converted = *flow.ConvertedAmount
 		}

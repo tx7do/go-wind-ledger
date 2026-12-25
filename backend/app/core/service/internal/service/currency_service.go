@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"sync"
 	"time"
@@ -56,9 +57,16 @@ func (s *CurrencyService) ListAll(ctx context.Context, req *ledgerV1.ListAllCurr
 func (s *CurrencyService) List(ctx context.Context, req *paginationV1.PagingRequest) (*ledgerV1.ListCurrencyResponse, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	// Simple in-memory paging
-	offset := int((req.GetPage() - 1) * req.GetPageSize())
+	// Safe in-memory paging
+	page := int(req.GetPage())
+	if page < 1 {
+		page = 1
+	}
 	limit := int(req.GetPageSize())
+	if limit <= 0 {
+		limit = 20
+	}
+	offset := (page - 1) * limit
 	list := s.currencies
 	if offset < len(list) {
 		end := offset + limit
@@ -150,6 +158,9 @@ func (s *CurrencyService) Convert(ctx context.Context, req *ledgerV1.ConvertCurr
 	}
 
 	amount := parseFloat(req.GetAmount())
+	if math.IsNaN(amount) || math.IsInf(amount, 0) {
+		return nil, ledgerV1.ErrorBadRequest("invalid amount value")
+	}
 	rate := toRate / fromRate
 	converted := amount * rate
 
@@ -167,8 +178,9 @@ func (s *CurrencyService) ChangeRate(ctx context.Context, req *ledgerV1.ChangeRa
 	if req.GetRate() == "" {
 		return nil, ledgerV1.ErrorBadRequest("rate is required")
 	}
-	// 校验 rate 必须为合法数值
-	if parseFloat(req.GetRate()) == 0 {
+	// 校验 rate 必须为正有限数值
+	rateVal := parseFloat(req.GetRate())
+	if math.IsNaN(rateVal) || math.IsInf(rateVal, 0) || rateVal <= 0 {
 		return nil, ledgerV1.ErrorBadRequest("invalid rate value")
 	}
 

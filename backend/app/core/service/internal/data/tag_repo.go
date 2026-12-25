@@ -124,6 +124,9 @@ func (r *TagRepo) Update(ctx context.Context, id int64, data *ledgerV1.Tag, mask
 	if data == nil {
 		return nil, ledgerV1.ErrorBadRequest("invalid parameter")
 	}
+	if data.ParentId != nil && *data.ParentId == id {
+		return nil, ledgerV1.ErrorBadRequest("tag cannot be its own parent")
+	}
 	updated, err := r.entClient.Client().Tag.UpdateOneID(id).
 		SetNillableName(data.Name).
 		SetNillableNotes(data.Notes).
@@ -144,10 +147,20 @@ func (r *TagRepo) Update(ctx context.Context, id int64, data *ledgerV1.Tag, mask
 
 func (r *TagRepo) Delete(ctx context.Context, id int64) error {
 	// Check if tag has relations with balance flows before deleting
-	count, _ := r.entClient.Client().TagRelation.Query().
+	count, err := r.entClient.Client().TagRelation.Query().
 		Where(func(s *sql.Selector) { s.Where(sql.EQ("tag_id", id)) }).Count(ctx)
+	if err != nil {
+		return ledgerV1.ErrorInternalServerError("check tag relations failed")
+	}
 	if count > 0 {
 		return ledgerV1.ErrorConflict("tag has related balance flows, cannot delete")
+	}
+	childCount, err := r.entClient.Client().Tag.Query().Where(tag.ParentIDEQ(id)).Count(ctx)
+	if err != nil {
+		return ledgerV1.ErrorInternalServerError("check child tags failed")
+	}
+	if childCount > 0 {
+		return ledgerV1.ErrorConflict("tag has child tags, cannot delete")
 	}
 	return r.entClient.Client().Tag.DeleteOneID(id).Exec(ctx)
 }
@@ -160,7 +173,10 @@ func (r *TagRepo) Toggle(ctx context.Context, id int64) (*ledgerV1.Tag, error) {
 		}
 		return nil, ledgerV1.ErrorInternalServerError("get tag failed")
 	}
-	updated, _ := r.entClient.Client().Tag.UpdateOneID(id).SetEnable(!*entity.Enable).Save(ctx)
+	updated, err := r.entClient.Client().Tag.UpdateOneID(id).SetEnable(!boolVal(entity.Enable)).Save(ctx)
+	if err != nil {
+		return nil, ledgerV1.ErrorInternalServerError("toggle tag failed")
+	}
 	return r.mapper.ToDTO(updated), nil
 }
 
@@ -172,7 +188,10 @@ func (r *TagRepo) ToggleCanExpense(ctx context.Context, id int64) (*ledgerV1.Tag
 		}
 		return nil, ledgerV1.ErrorInternalServerError("get tag failed")
 	}
-	updated, _ := r.entClient.Client().Tag.UpdateOneID(id).SetCanExpense(!*entity.CanExpense).Save(ctx)
+	updated, err := r.entClient.Client().Tag.UpdateOneID(id).SetCanExpense(!boolVal(entity.CanExpense)).Save(ctx)
+	if err != nil {
+		return nil, ledgerV1.ErrorInternalServerError("toggle tag can_expense failed")
+	}
 	return r.mapper.ToDTO(updated), nil
 }
 
@@ -184,7 +203,10 @@ func (r *TagRepo) ToggleCanIncome(ctx context.Context, id int64) (*ledgerV1.Tag,
 		}
 		return nil, ledgerV1.ErrorInternalServerError("get tag failed")
 	}
-	updated, _ := r.entClient.Client().Tag.UpdateOneID(id).SetCanIncome(!*entity.CanIncome).Save(ctx)
+	updated, err := r.entClient.Client().Tag.UpdateOneID(id).SetCanIncome(!boolVal(entity.CanIncome)).Save(ctx)
+	if err != nil {
+		return nil, ledgerV1.ErrorInternalServerError("toggle tag can_income failed")
+	}
 	return r.mapper.ToDTO(updated), nil
 }
 
@@ -196,7 +218,10 @@ func (r *TagRepo) ToggleCanTransfer(ctx context.Context, id int64) (*ledgerV1.Ta
 		}
 		return nil, ledgerV1.ErrorInternalServerError("get tag failed")
 	}
-	updated, _ := r.entClient.Client().Tag.UpdateOneID(id).SetCanTransfer(!*entity.CanTransfer).Save(ctx)
+	updated, err := r.entClient.Client().Tag.UpdateOneID(id).SetCanTransfer(!boolVal(entity.CanTransfer)).Save(ctx)
+	if err != nil {
+		return nil, ledgerV1.ErrorInternalServerError("toggle tag can_transfer failed")
+	}
 	return r.mapper.ToDTO(updated), nil
 }
 
