@@ -151,7 +151,7 @@ func (r *FlowFileRepo) UploadFile(ctx context.Context, creatorID int64, req *led
 		SetCreatorID(creatorID).
 		SetCreateTime(now).
 		SetContentType(contentType).
-		SetSize(req.GetSize()).
+		SetSize(int64(len(data))).
 		SetOriginalName(req.GetFileName()).
 		SetObjectKey(objectKey).
 		SetCreatedAt(time.Now()).

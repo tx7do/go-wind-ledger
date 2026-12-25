@@ -166,15 +166,21 @@ func (r *TenantRepo) Get(ctx context.Context, req *identityV1.GetTenantRequest) 
 	return dto, err
 }
 
-func (r *TenantRepo) BeginTx(ctx context.Context) (tx *ent.Tx, cleanup func(), err error) {
+func (r *TenantRepo) BeginTx(ctx context.Context) (tx *ent.Tx, cleanup func(errp *error), err error) {
 	tx, err = r.entClient.Client().Tx(ctx)
 	if err != nil {
 		r.log.Errorf("start transaction failed: %s", err.Error())
 		return nil, nil, identityV1.ErrorInternalServerError("start transaction failed")
 	}
 
-	cleanup = func() {
-		if err != nil {
+	cleanup = func(errp *error) {
+		if p := recover(); p != nil {
+			if rollbackErr := tx.Rollback(); rollbackErr != nil {
+				r.log.Errorf("transaction rollback failed: %s", rollbackErr.Error())
+			}
+			panic(p)
+		}
+		if errp != nil && *errp != nil {
 			if rollbackErr := tx.Rollback(); rollbackErr != nil {
 				r.log.Errorf("transaction rollback failed: %s", rollbackErr.Error())
 			}
@@ -182,7 +188,9 @@ func (r *TenantRepo) BeginTx(ctx context.Context) (tx *ent.Tx, cleanup func(), e
 		}
 		if commitErr := tx.Commit(); commitErr != nil {
 			r.log.Errorf("transaction commit failed: %s", commitErr.Error())
-			err = identityV1.ErrorInternalServerError("transaction commit failed")
+			if errp != nil {
+				*errp = identityV1.ErrorInternalServerError("transaction commit failed")
+			}
 		}
 	}
 

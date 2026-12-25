@@ -137,6 +137,7 @@ func (r *BookRepo) Create(ctx context.Context, data *ledgerV1.Book) (*ledgerV1.B
 	}()
 
 	builder := tx.Book.Create().
+		SetNillableTenantID(data.TenantId).
 		SetNillableName(data.Name).
 		SetNillableDefaultCurrencyCode(data.DefaultCurrencyCode).
 		SetNillableNotes(data.Notes).

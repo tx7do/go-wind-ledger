@@ -176,29 +176,35 @@ func (s *TenantService) TenantExists(ctx context.Context, req *identityV1.Tenant
 }
 
 // CreateTenantWithAdminUser 创建租户及其管理员用户
-func (s *TenantService) CreateTenantWithAdminUser(ctx context.Context, req *identityV1.CreateTenantWithAdminUserRequest) (*emptypb.Empty, error) {
-	if req.Tenant == nil || req.User == nil {
+func (s *TenantService) CreateTenantWithAdminUser(ctx context.Context, req *identityV1.CreateTenantWithAdminUserRequest) (resp *emptypb.Empty, err error) {
+	if req == nil || req.Tenant == nil || req.User == nil {
 		s.log.Error("invalid parameter: tenant or user is nil", req)
 		return nil, identityV1.ErrorBadRequest("invalid parameter")
 	}
 
-	var err error
-
-	// Check if tenant code or admin username already exists
-	if _, err = s.tenantRepo.TenantExists(ctx, &identityV1.TenantExistsRequest{
+	// Check if tenant code or name already exists
+	tenantExists, err := s.tenantRepo.TenantExists(ctx, &identityV1.TenantExistsRequest{
 		Code: req.GetTenant().GetCode(),
 		Name: req.GetTenant().GetName(),
-	}); err != nil {
+	})
+	if err != nil {
 		s.log.Errorf("check tenant code exists err: %v", err)
 		return nil, err
 	}
+	if tenantExists.GetExist() {
+		return nil, identityV1.ErrorBadRequest("tenant code or name already exists")
+	}
 
 	// Check if admin user exists
-	if _, err = s.userRepo.UserExists(ctx, &identityV1.UserExistsRequest{
+	userExists, err := s.userRepo.UserExists(ctx, &identityV1.UserExistsRequest{
 		QueryBy: &identityV1.UserExistsRequest_Username{Username: req.GetUser().GetUsername()},
-	}); err != nil {
+	})
+	if err != nil {
 		s.log.Errorf("check admin user exists err: %v", err)
 		return nil, err
+	}
+	if userExists.GetExist() {
+		return nil, identityV1.ErrorBadRequest("admin username already exists")
 	}
 
 	tx, cleanup, err := s.tenantRepo.BeginTx(ctx)
@@ -208,11 +214,11 @@ func (s *TenantService) CreateTenantWithAdminUser(ctx context.Context, req *iden
 	}
 	defer func() {
 		if cleanup != nil {
-			cleanup()
+			cleanup(&err)
 		}
 	}()
 
-	// CreateTranslation tenant
+	// Create tenant
 	var tenant *identityV1.Tenant
 	if tenant, err = s.tenantRepo.CreateWithTx(ctx, tx, req.Tenant); err != nil {
 		s.log.Errorf("create tenant err: %v", err)
@@ -228,7 +234,7 @@ func (s *TenantService) CreateTenantWithAdminUser(ctx context.Context, req *iden
 		return nil, err
 	}
 
-	// CreateTranslation tenant admin user
+	// Create tenant admin user
 	var adminUser *identityV1.User
 	req.User.RoleId = role.Id
 	//req.User.Status = identityV1.User_NORMAL.Enum()
@@ -237,7 +243,7 @@ func (s *TenantService) CreateTenantWithAdminUser(ctx context.Context, req *iden
 		return nil, err
 	}
 
-	// CreateTranslation user credential
+	// Create user credential
 	if err = s.userCredentialsRepo.CreateWithTx(ctx, tx, &authenticationV1.UserCredential{
 		UserId:         adminUser.Id,
 		TenantId:       tenant.Id,

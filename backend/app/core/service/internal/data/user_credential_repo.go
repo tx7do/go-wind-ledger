@@ -388,11 +388,11 @@ func (r *UserCredentialRepo) VerifyCredential(ctx context.Context, req *authenti
 		return nil, authenticationV1.ErrorServiceUnavailable("db error")
 	}
 
-	if *entity.Status != usercredential.StatusEnabled {
+	if entity.Status == nil || *entity.Status != usercredential.StatusEnabled {
 		return nil, authenticationV1.ErrorUserFreeze("account has freeze")
 	}
 
-	if !r.verifyCredential(entity.CredentialType, req.GetCredential(), *entity.Credential) {
+	if entity.Credential == nil || !r.verifyCredential(entity.CredentialType, req.GetCredential(), *entity.Credential) {
 		return nil, authenticationV1.ErrorInvalidPassword("incorrect password")
 	}
 
@@ -420,6 +420,12 @@ func (r *UserCredentialRepo) verifyCredential(credentialType *usercredential.Cre
 }
 
 func (r *UserCredentialRepo) prepareCredential(credentialType *usercredential.CredentialType, plainCredential string) (string, error) {
+	if credentialType == nil {
+		return "", authenticationV1.ErrorBadRequest("credential type is required")
+	}
+	if plainCredential == "" {
+		return "", authenticationV1.ErrorBadRequest("new credential cannot be empty")
+	}
 	var newCredential string
 	switch *credentialType {
 	case usercredential.CredentialTypePasswordHash:
@@ -442,12 +448,28 @@ func (r *UserCredentialRepo) prepareCredential(credentialType *usercredential.Cr
 func (r *UserCredentialRepo) ChangeCredential(ctx context.Context, req *authenticationV1.ChangeCredentialRequest) error {
 	if req.GetNeedDecrypt() {
 		// 解密密码
-		bytesPass, _ := base64.StdEncoding.DecodeString(req.GetOldCredential())
-		plainPassword, _ := crypto.AesDecrypt(bytesPass, crypto.DefaultAESKey, nil)
+		bytesPass, err := base64.StdEncoding.DecodeString(req.GetOldCredential())
+		if err != nil {
+			r.log.Errorf("decode base64 old credential failed: %s", err.Error())
+			return authenticationV1.ErrorBadRequest("invalid old credential format")
+		}
+		plainPassword, err := crypto.AesDecrypt(bytesPass, crypto.DefaultAESKey, nil)
+		if err != nil {
+			r.log.Errorf("decrypt old credential failed: %s", err.Error())
+			return authenticationV1.ErrorBadRequest("decrypt old credential failed")
+		}
 		req.OldCredential = string(plainPassword)
 
-		bytesPass, _ = base64.StdEncoding.DecodeString(req.GetNewCredential())
-		plainPassword, _ = crypto.AesDecrypt(bytesPass, crypto.DefaultAESKey, nil)
+		bytesPass, err = base64.StdEncoding.DecodeString(req.GetNewCredential())
+		if err != nil {
+			r.log.Errorf("decode base64 new credential failed: %s", err.Error())
+			return authenticationV1.ErrorBadRequest("invalid new credential format")
+		}
+		plainPassword, err = crypto.AesDecrypt(bytesPass, crypto.DefaultAESKey, nil)
+		if err != nil {
+			r.log.Errorf("decrypt new credential failed: %s", err.Error())
+			return authenticationV1.ErrorBadRequest("decrypt new credential failed")
+		}
 		req.NewCredential = string(plainPassword)
 	}
 
@@ -509,8 +531,16 @@ func (r *UserCredentialRepo) ChangeCredential(ctx context.Context, req *authenti
 func (r *UserCredentialRepo) ResetCredential(ctx context.Context, req *authenticationV1.ResetCredentialRequest) error {
 	if req.GetNeedDecrypt() {
 		// 解密密码
-		bytesPass, _ := base64.StdEncoding.DecodeString(req.GetNewCredential())
-		plainPassword, _ := crypto.AesDecrypt(bytesPass, crypto.DefaultAESKey, nil)
+		bytesPass, err := base64.StdEncoding.DecodeString(req.GetNewCredential())
+		if err != nil {
+			r.log.Errorf("decode base64 new credential failed: %s", err.Error())
+			return authenticationV1.ErrorBadRequest("invalid new credential format")
+		}
+		plainPassword, err := crypto.AesDecrypt(bytesPass, crypto.DefaultAESKey, nil)
+		if err != nil {
+			r.log.Errorf("decrypt new credential failed: %s", err.Error())
+			return authenticationV1.ErrorBadRequest("decrypt new credential failed")
+		}
 		req.NewCredential = string(plainPassword)
 	}
 
