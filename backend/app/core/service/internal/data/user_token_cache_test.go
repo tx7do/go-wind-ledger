@@ -5,7 +5,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis/v2"
 	"github.com/go-kratos/kratos/v2/log"
+	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
 
 	conf "github.com/tx7do/kratos-bootstrap/api/gen/go/conf/v1"
@@ -193,4 +195,34 @@ func TestUserTokenCache_VerifyAndRevokeTokenPair(t *testing.T) {
 	valid, err = repo.IsValidRefreshToken(ctx, clientType, userId, jti, rtVal)
 	assert.NoError(t, err)
 	assert.True(t, valid, "验证失败时不应删除令牌")
+}
+
+func TestUserTokenCache_FailClosedOnRedisError(t *testing.T) {
+	mr, err := miniredis.Run()
+	assert.NoError(t, err)
+
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	ctx := context.Background()
+
+	cfg := &conf.Bootstrap{
+		Data: &conf.Data{Redis: &conf.Data_Redis{Addr: mr.Addr()}},
+	}
+	bctx := bootstrap.NewContextWithParam(ctx, &conf.AppInfo{}, cfg, log.DefaultLogger)
+	repo := NewUserTokenCache(bctx, rdb)
+
+	// 关闭 miniredis 模拟 Redis 故障
+	mr.Close()
+
+	clientType := authenticationV1.ClientType_app
+	exists, err := repo.IsExistAccessTokenByJti(ctx, clientType, 1, "jti-err")
+	assert.Error(t, err)
+	assert.False(t, exists, "Redis error must fail closed")
+
+	valid, err := repo.IsValidAccessToken(ctx, clientType, 1, "jti-err", "tok")
+	assert.Error(t, err)
+	assert.False(t, valid, "Redis error must fail closed")
+
+	valid, err = repo.IsValidRefreshToken(ctx, clientType, 1, "jti-err", "rtok")
+	assert.Error(t, err)
+	assert.False(t, valid, "Redis error must fail closed")
 }

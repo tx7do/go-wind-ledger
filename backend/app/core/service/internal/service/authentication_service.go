@@ -397,8 +397,8 @@ func (s *AuthenticationService) BlockToken(ctx context.Context, req *authenticat
 	}
 
 	var blockedUntil time.Time
-	if req.GetDuration().Seconds > 0 {
-		blockedUntil = time.Now().Add(req.GetDuration().AsDuration() * time.Second)
+	if dur := req.GetDuration().AsDuration(); dur > 0 {
+		blockedUntil = time.Now().Add(dur)
 	}
 
 	return &authenticationV1.BlockTokenResponse{

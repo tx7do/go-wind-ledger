@@ -205,6 +205,9 @@ func (r *UserTokenCache) IsValidAccessToken(
 	if errors.Is(err, redis.Nil) {
 		return false, nil // 令牌不存在或已过期
 	}
+	if err != nil {
+		return false, err
+	}
 
 	if storedToken != uploadedToken {
 		return false, nil
@@ -224,6 +227,9 @@ func (r *UserTokenCache) IsExistAccessTokenByJti(
 	_, err := r.rdb.Get(ctx, key).Result()
 	if errors.Is(err, redis.Nil) {
 		return false, nil // 令牌不存在或已过期
+	}
+	if err != nil {
+		return false, err
 	}
 
 	return true, nil
@@ -264,6 +270,9 @@ func (r *UserTokenCache) IsValidRefreshToken(
 	storedToken, err := r.rdb.Get(ctx, key).Result()
 	if errors.Is(err, redis.Nil) {
 		return false, nil // 令牌不存在或已过期
+	}
+	if err != nil {
+		return false, err
 	}
 
 	if storedToken != uploadedToken {

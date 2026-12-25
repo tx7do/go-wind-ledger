@@ -102,3 +102,82 @@ func TestCurrencyService_List_ZeroPageNoPanic(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Len(t, resp.Items, 10)
 }
+
+func TestValidateBudget(t *testing.T) {
+	// Negative / zero / invalid amount
+	for _, amt := range []string{"0", "-50", "NaN", "Inf", "bad"} {
+		err := validateBudget(&ledgerV1.Budget{Amount: strPtr(amt)})
+		assert.Error(t, err, "expected error for budget amount=%s", amt)
+	}
+	// End date before start date
+	start := int64(2000)
+	end := int64(1000)
+	err := validateBudget(&ledgerV1.Budget{
+		Amount:    strPtr("100"),
+		StartDate: &start,
+		EndDate:   &end,
+	})
+	assert.Error(t, err)
+	// Valid budget
+	end = 3000
+	err = validateBudget(&ledgerV1.Budget{
+		Amount:    strPtr("100.50"),
+		StartDate: &start,
+		EndDate:   &end,
+	})
+	assert.NoError(t, err)
+}
+
+func TestBalanceFlowService_NilAndZeroIDGuards(t *testing.T) {
+	svc := &BalanceFlowService{}
+	ctx := context.Background()
+	_, err := svc.Create(ctx, nil)
+	assert.Error(t, err)
+	_, err = svc.Create(ctx, &ledgerV1.CreateBalanceFlowRequest{})
+	assert.Error(t, err)
+	_, err = svc.Update(ctx, nil)
+	assert.Error(t, err)
+	_, err = svc.Update(ctx, &ledgerV1.UpdateBalanceFlowRequest{})
+	assert.Error(t, err)
+	_, err = svc.Delete(ctx, &ledgerV1.DeleteBalanceFlowRequest{Id: 0})
+	assert.Error(t, err)
+	_, err = svc.Confirm(ctx, &ledgerV1.ConfirmBalanceFlowRequest{Id: 0})
+	assert.Error(t, err)
+}
+
+func TestAccountService_AdjustBalance_Validation(t *testing.T) {
+	svc := &AccountService{}
+	ctx := context.Background()
+	_, err := svc.AdjustBalance(ctx, nil)
+	assert.Error(t, err)
+	_, err = svc.AdjustBalance(ctx, &ledgerV1.AdjustBalanceRequest{Id: 0, Balance: "100"})
+	assert.Error(t, err)
+	for _, bal := range []string{"NaN", "Inf", "abc"} {
+		_, err = svc.AdjustBalance(ctx, &ledgerV1.AdjustBalanceRequest{Id: 1, Balance: bal})
+		assert.Error(t, err, "expected error for balance=%s", bal)
+	}
+}
+
+func TestNoteDayService_ValidationGuards(t *testing.T) {
+	svc := &NoteDayService{}
+	ctx := context.Background()
+	start := int64(2000)
+	end := int64(1000)
+	repeat := int32(1)
+	interval := int32(1)
+	_, err := svc.Create(ctx, &ledgerV1.CreateNoteDayRequest{
+		Data: &ledgerV1.NoteDay{
+			RepeatType: &repeat,
+			Interval:   &interval,
+			StartDate:  &start,
+			EndDate:    &end,
+		},
+	})
+	assert.Error(t, err)
+	_, err = svc.Update(ctx, &ledgerV1.UpdateNoteDayRequest{Id: 1})
+	assert.Error(t, err)
+	_, err = svc.Run(ctx, &ledgerV1.RunNoteDayRequest{Id: 0})
+	assert.Error(t, err)
+	_, err = svc.Recall(ctx, &ledgerV1.RecallNoteDayRequest{Id: 0})
+	assert.Error(t, err)
+}
