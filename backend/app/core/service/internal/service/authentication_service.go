@@ -361,6 +361,11 @@ func (s *AuthenticationService) RegisterUser(ctx context.Context, req *authentic
 		},
 	}); err != nil {
 		s.log.Errorf("create user credentials error: %v", err)
+		if delErr := s.userRepo.Delete(ctx, &identityV1.DeleteUserRequest{
+			QueryBy: &identityV1.DeleteUserRequest_Id{Id: user.GetId()},
+		}); delErr != nil {
+			s.log.Errorf("compensate delete user [%d] after credential failure failed: %v", user.GetId(), delErr)
+		}
 		return nil, err
 	}
 

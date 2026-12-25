@@ -355,6 +355,13 @@ func (r *AccountRepo) Overview(ctx context.Context) (*ledgerV1.OverviewResponse,
 		return nil, ledgerV1.ErrorInternalServerError("query accounts for overview failed")
 	}
 
+	return computeAccountOverview(entities), nil
+}
+
+// computeAccountOverview aggregates assets, debts, and net worth without
+// silently clamping overdrawn asset accounts or overpaid liability accounts,
+// keeping the calculation consistent with ReportService.Balance.
+func computeAccountOverview(entities []*ent.Account) *ledgerV1.OverviewResponse {
 	var (
 		totalAssets float64
 		totalDebts  float64
@@ -389,12 +396,10 @@ func (r *AccountRepo) Overview(ctx context.Context) (*ledgerV1.OverviewResponse,
 		}
 
 		if isDebt {
-			// Liabilities: balance is stored as a negative number; report its
-			// absolute value in the debts list and accumulate as a positive debt.
+			// Liabilities: balance is stored negative for owed amounts; negate it
+			// so positive debt reduces net worth and overpayment (positive balance)
+			// becomes negative debt that increases net worth.
 			debtValue := -balance
-			if debtValue < 0 {
-				debtValue = 0
-			}
 			totalDebts += debtValue
 			debts = append(debts, &ledgerV1.AccountAsset{
 				Name:         name,
@@ -403,10 +408,7 @@ func (r *AccountRepo) Overview(ctx context.Context) (*ledgerV1.OverviewResponse,
 				CurrencyCode: currencyCode,
 			})
 		} else {
-			// Assets: balance is reported as-is.
-			if balance < 0 {
-				balance = 0
-			}
+			// Assets: report signed balance as-is so overdrafts reduce net worth.
 			totalAssets += balance
 			assets = append(assets, &ledgerV1.AccountAsset{
 				Name:         name,
@@ -423,7 +425,7 @@ func (r *AccountRepo) Overview(ctx context.Context) (*ledgerV1.OverviewResponse,
 		NetWorth:    FloatToStr(totalAssets - totalDebts),
 		Assets:      assets,
 		Debts:       debts,
-	}, nil
+	}
 }
 
 // Statistics returns aggregated balance/credit figures across all enabled
