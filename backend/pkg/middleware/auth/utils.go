@@ -45,28 +45,51 @@ func processAuthz(
 }
 
 func setRequestOperationId(req interface{}, payload *authenticationV1.UserTokenPayload) error {
-	if req == nil {
+	if req == nil || payload == nil {
 		return ErrInvalidRequest
 	}
 
-	v := reflect.ValueOf(req).Elem()
+	rv := reflect.ValueOf(req)
+	if rv.Kind() != reflect.Ptr || rv.IsNil() {
+		return ErrInvalidRequest
+	}
+	v := rv.Elem()
+	if v.Kind() != reflect.Struct {
+		return nil
+	}
 	field := v.FieldByName("OperatorId")
-	if field.IsValid() && field.Kind() == reflect.Ptr {
-		field.Set(reflect.ValueOf(&payload.UserId))
+	if field.IsValid() && field.CanSet() && field.Kind() == reflect.Ptr {
+		val := reflect.ValueOf(&payload.UserId)
+		if val.Type().AssignableTo(field.Type()) {
+			field.Set(val)
+		}
 	}
 
 	return nil
 }
 
 func setRequestTenantId(req interface{}, payload *authenticationV1.UserTokenPayload) error {
-	if req == nil {
+	if req == nil || payload == nil {
 		return ErrInvalidRequest
 	}
 
-	v := reflect.ValueOf(req).Elem()
-	field := v.FieldByName("tenantId")
-	if field.IsValid() && field.Kind() == reflect.Ptr {
-		field.Set(reflect.ValueOf(&payload.TenantId))
+	rv := reflect.ValueOf(req)
+	if rv.Kind() != reflect.Ptr || rv.IsNil() {
+		return ErrInvalidRequest
+	}
+	v := rv.Elem()
+	if v.Kind() != reflect.Struct {
+		return nil
+	}
+	field := v.FieldByName("TenantId")
+	if field.IsValid() && field.CanSet() && field.Kind() == reflect.Ptr {
+		if payload.TenantId != nil {
+			tenantID := *payload.TenantId
+			val := reflect.ValueOf(&tenantID)
+			if val.Type().AssignableTo(field.Type()) {
+				field.Set(val)
+			}
+		}
 	}
 
 	return nil
