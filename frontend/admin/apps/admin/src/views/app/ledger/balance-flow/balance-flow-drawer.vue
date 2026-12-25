@@ -19,7 +19,7 @@ import {
 } from '#/api';
 import type { ledgerservicev1_FlowFile } from '#/api/generated/admin/service/v1';
 
-// 流水类型选项
+// 流水类型选项（余额调整只能通过账户「调整余额」入口创建）
 const flowTypeOptions = [
   {
     value: 'FLOW_TYPE_EXPENSE',
@@ -32,10 +32,6 @@ const flowTypeOptions = [
   {
     value: 'FLOW_TYPE_TRANSFER',
     label: $t('enum.ledger.flowType.FLOW_TYPE_TRANSFER'),
-  },
-  {
-    value: 'FLOW_TYPE_ADJUST',
-    label: $t('enum.ledger.flowType.FLOW_TYPE_ADJUST'),
   },
 ];
 
