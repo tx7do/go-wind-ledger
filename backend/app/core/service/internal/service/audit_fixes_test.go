@@ -202,3 +202,14 @@ func TestCheckNoteDayOwnership(t *testing.T) {
 	assert.NoError(t, checkNoteDayOwnership(context.Background(), nd))
 	assert.NoError(t, checkNoteDayOwnership(otherCtx, &ledgerV1.NoteDay{}))
 }
+
+func TestCsvTextField_NeutralizesFormulaInjection(t *testing.T) {
+	assert.Equal(t, "'=SUM(A1:A2)", csvTextField("=SUM(A1:A2)"))
+	assert.Equal(t, "'+1+1", csvTextField("+1+1"))
+	assert.Equal(t, "'-cmd", csvTextField("-cmd"))
+	assert.Equal(t, "'@evil", csvTextField("@evil"))
+	assert.Equal(t, "normal", csvTextField("normal"))
+	assert.Equal(t, "\"a,b\"", csvTextField("a,b"))
+	// Numeric helper keeps negative amounts intact.
+	assert.Equal(t, "-100.00", csvField("-100.00"))
+}

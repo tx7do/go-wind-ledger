@@ -406,21 +406,21 @@ func (s *BookService) Export(ctx context.Context, req *ledgerV1.ExportBookReques
 		payeeName := nameById(payeeNames, f.PayeeID)
 		notes := safeStr(f.Notes)
 
-		buf.WriteString(csvField(date))
+		buf.WriteString(csvTextField(date))
 		buf.WriteString(",")
-		buf.WriteString(csvField(flowType))
+		buf.WriteString(csvTextField(flowType))
 		buf.WriteString(",")
-		buf.WriteString(csvField(title))
+		buf.WriteString(csvTextField(title))
 		buf.WriteString(",")
 		buf.WriteString(csvField(amount))
 		buf.WriteString(",")
 		buf.WriteString(csvField(convertedAmount))
 		buf.WriteString(",")
-		buf.WriteString(csvField(accountCell))
+		buf.WriteString(csvTextField(accountCell))
 		buf.WriteString(",")
-		buf.WriteString(csvField(payeeName))
+		buf.WriteString(csvTextField(payeeName))
 		buf.WriteString(",")
-		buf.WriteString(csvField(notes))
+		buf.WriteString(csvTextField(notes))
 		buf.WriteString("\n")
 	}
 
@@ -524,6 +524,18 @@ func nameById(names map[int64]string, id *int64) string {
 		return ""
 	}
 	return names[*id]
+}
+
+// csvTextField neutralizes spreadsheet formula injection (OWASP) for text
+// cells before delegating to standard CSV quoting.
+func csvTextField(s string) string {
+	if s != "" {
+		switch s[0] {
+		case '=', '+', '-', '@', '\t', '\r':
+			s = "'" + s
+		}
+	}
+	return csvField(s)
 }
 
 // csvField 对 CSV 字段进行转义：包含逗号、引号或换行时用双引号包裹并把内部引号翻倍。
