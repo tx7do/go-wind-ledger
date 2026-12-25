@@ -15,6 +15,7 @@ import (
 	"google.golang.org/protobuf/types/known/fieldmaskpb"
 
 	"go-wind-ledger/app/core/service/internal/data/ent"
+	"go-wind-ledger/app/core/service/internal/data/ent/balanceflow"
 	"go-wind-ledger/app/core/service/internal/data/ent/book"
 	"go-wind-ledger/app/core/service/internal/data/ent/predicate"
 
@@ -192,6 +193,15 @@ func (r *BookRepo) Update(ctx context.Context, id int64, data *ledgerV1.Book, ma
 }
 
 func (r *BookRepo) Delete(ctx context.Context, id int64) error {
+	count, err := r.entClient.Client().BalanceFlow.Query().
+		Where(balanceflow.BookIDEQ(id)).
+		Count(ctx)
+	if err != nil {
+		return ledgerV1.ErrorInternalServerError("check book balance flows failed")
+	}
+	if count > 0 {
+		return ledgerV1.ErrorConflict("book has related balance flows, cannot delete")
+	}
 	return r.entClient.Client().Book.DeleteOneID(id).Exec(ctx)
 }
 

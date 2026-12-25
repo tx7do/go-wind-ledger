@@ -169,6 +169,15 @@ func (r *AccountRepo) Update(ctx context.Context, id int64, data *ledgerV1.Accou
 }
 
 func (r *AccountRepo) Delete(ctx context.Context, id int64) error {
+	count, err := r.entClient.Client().BalanceFlow.Query().
+		Where(balanceflow.Or(balanceflow.AccountIDEQ(id), balanceflow.ToAccountIDEQ(id))).
+		Count(ctx)
+	if err != nil {
+		return ledgerV1.ErrorInternalServerError("check account balance flows failed")
+	}
+	if count > 0 {
+		return ledgerV1.ErrorConflict("account has related balance flows, cannot delete")
+	}
 	return r.entClient.Client().Account.DeleteOneID(id).Exec(ctx)
 }
 

@@ -14,6 +14,7 @@ import (
 	"github.com/tx7do/go-utils/mapper"
 
 	"go-wind-ledger/app/core/service/internal/data/ent"
+	"go-wind-ledger/app/core/service/internal/data/ent/balanceflow"
 	"go-wind-ledger/app/core/service/internal/data/ent/payee"
 	"go-wind-ledger/app/core/service/internal/data/ent/predicate"
 
@@ -136,6 +137,15 @@ func (r *PayeeRepo) Update(ctx context.Context, id int64, data *ledgerV1.Payee, 
 }
 
 func (r *PayeeRepo) Delete(ctx context.Context, id int64) error {
+	count, err := r.entClient.Client().BalanceFlow.Query().
+		Where(balanceflow.PayeeIDEQ(id)).
+		Count(ctx)
+	if err != nil {
+		return ledgerV1.ErrorInternalServerError("check payee balance flows failed")
+	}
+	if count > 0 {
+		return ledgerV1.ErrorConflict("payee has related balance flows, cannot delete")
+	}
 	return r.entClient.Client().Payee.DeleteOneID(id).Exec(ctx)
 }
 
